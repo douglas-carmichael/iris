@@ -2595,6 +2595,191 @@ mod tests {
         assert_jit_matches_interpreter_page(&page, gpr, pc, entry_word, 7, 16);
     }
 
+    // ---- CACHE operations that do nothing ------
+
+    /// IRIX's loop over a primary cache, both ways of a set at a time, with
+    /// `op` in it. Returns the state, the cycles, and how many times the
+    /// interpreter was called.
+    fn run_cache_loop(op: u32, noops: u32, status: u32, slot_target: Option<u64>) -> (CoreSnapshot, u64, u32) {
+        use crate::mips_isa::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        thread_local!(static CALLS: AtomicU32 = const { AtomicU32::new(0) });
+        static REAL: std::sync::OnceLock<unsafe extern "C" fn(*mut core::ffi::c_void) -> u32> = std::sync::OnceLock::new();
+        unsafe extern "C" fn counted(c: *mut core::ffi::c_void) -> u32 {
+            CALLS.with(|n| n.fetch_add(1, Ordering::Relaxed));
+            unsafe { REAL.get().unwrap()(c) }
+        }
+        let pc = 0xFFFF_FFFF_8000_1000u64;
+        let words = [
+            make_i(OP_CACHE, 12, op, 0),
+            make_r(OP_SPECIAL, 12, 10, 9, 0, FUNCT_XOR),
+            make_i(OP_CACHE, 9, op, 0),
+            make_r(OP_SPECIAL, 12, 13, 1, 0, FUNCT_SLTU),
+            make_i(OP_BNE, 1, 0, (-5i16) as u16),
+            make_i(OP_ADDIU, 12, 12, 32),
+            JIT_REGION_BOUNDARY_SENTINEL,
+        ];
+        let mut page = [0u32; ENTRIES_PER_PAGE];
+        page[..words.len()].copy_from_slice(&words);
+        let mut analyzer = Analyzer::new();
+        let (walked, some) = analyzer.walk_bounded(&page, 0, pc as u32, 64);
+        assert!(some);
+        let mut instrs = *walked;
+        let mut codegen = Codegen::new();
+        codegen.dc_geometry.cache_noops = noops;
+        let f: JitFn = codegen.compile_region(&mut instrs, 0, true, false).expect("compiles");
+        let mut gpr = [0u64; 32];
+        gpr[10] = 0x4000;
+        gpr[12] = 0xFFFF_FFFF_8000_0000;
+        gpr[13] = gpr[12] + 32 * 40;
+        let (exec, mem) = seeded_executor(gpr, pc);
+        let mut exec = Box::new(exec);
+        for (i, w) in words.iter().enumerate() {
+            mem.set_word(pc + 4 * i as u64, *w);
+            mem.set_word((pc & 0x1FFF_FFFF) + 4 * i as u64, *w);
+        }
+        exec.core.cp0_status = status;
+        if let Some(t) = slot_target {
+            exec.core.in_delay_slot = true;
+            exec.core.delay_slot_target = t;
+        }
+        exec.install_jit_hooks();
+        let _ = REAL.set(exec.core.interp_fallback_fn);
+        exec.core.interp_fallback_fn = counted;
+        CALLS.with(|n| n.store(0, Ordering::Relaxed));
+        // A region may stop behind each operation: go on until the loop is done
+        // or an exception has left the page.
+        for _ in 0..1000 {
+            let off = exec.core.pc.wrapping_sub(pc);
+            if off >= 24 { break; }
+            if off == 0 {
+                unsafe { f(&mut exec.core as *mut MipsCore) };
+            } else {
+                exec.exec(words[off as usize / 4]);
+            }
+        }
+        std::mem::forget(codegen);
+        let r = (CoreSnapshot::capture(&exec.core), exec.core.hot.cycles, CALLS.with(|n| n.load(Ordering::Relaxed)));
+        r
+    }
+
+    #[test]
+    fn a_cache_operation_that_does_nothing_calls_nothing() {
+        let _table = crate::jitv2::opcode_support::table_stable();
+        for op in [0u32, 1] {
+            for status in [0u32, crate::mips_core::STATUS_EXL, crate::mips_core::STATUS_ERL, crate::mips_core::STATUS_EXL | 0x10] {
+                let (fast, cycles, calls) = run_cache_loop(op, 3, status, None);
+                let (slow, _, slow_calls) = run_cache_loop(op, 0, status, None);
+                assert_eq!(fast, slow, "op {op} status {status:#x}");
+                assert!(slow_calls > 0);
+                if !cfg!(any(feature = "developer", feature = "jitv2_lockstep")) {
+                    assert_eq!(calls, 0, "op {op} status {status:#x}");
+                    assert_eq!(cycles, 41 * 6, "each instruction counts once");
+                }
+            }
+        }
+    }
+
+    /// Code that changes its own page and invalidates the instruction cache
+    /// runs what it wrote: the region ends there and is looked up again.
+    #[test]
+    fn a_changed_page_ends_the_region_at_an_instruction_cache_operation() {
+        use crate::mips_isa::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        // The word before the operation stands for the store that changes the
+        // page, or for one that does not.
+        unsafe extern "C" fn step(c: *mut core::ffi::c_void) -> u32 {
+            let c = unsafe { &mut *crate::mips_exec::core_from_arg(c) };
+            if c.gpr[4] != 0 { COUNTER.fetch_add(1, Ordering::Relaxed); }
+            c.pc += 4;
+            crate::mips_exec::EXEC_COMPLETE
+        }
+        let _table = crate::jitv2::opcode_support::table_stable();
+        let pc = 0xFFFF_FFFF_8000_1000u64;
+        for (op, changed) in [(0u32, false), (0, true), (1, false), (1, true)] {
+            let mut page = [0u32; ENTRIES_PER_PAGE];
+            page[0] = make_r(OP_COP0, RS_MTC0, 0, 4, 0, 0);
+            page[1] = make_i(OP_CACHE, 12, op, 0);
+            page[2] = make_i(OP_ADDIU, 0, 2, 7);
+            page[3] = JIT_REGION_BOUNDARY_SENTINEL;
+            let mut analyzer = Analyzer::new();
+            let (walked, _) = analyzer.walk_bounded(&page, 0, pc as u32, 64);
+            let mut instrs = *walked;
+            let mut codegen = Codegen::new();
+            codegen.dc_geometry.cache_noops = 3;
+            let f: JitFn = codegen.compile_region(&mut instrs, 0, true, false).expect("compiles");
+            let mut gpr = [0u64; 32];
+            gpr[4] = changed as u64;
+            let (exec, _mem) = seeded_executor(gpr, pc);
+            let mut exec = Box::new(exec);
+            exec.core.cp0_status = 0;
+            exec.install_jit_hooks();
+            exec.core.interp_fallback_fn = step;
+            exec.core.cur_code_gen = &COUNTER;
+            unsafe { f(&mut exec.core as *mut MipsCore) };
+            std::mem::forget(codegen);
+            let every = cfg!(any(feature = "developer", feature = "jitv2_lockstep"));
+            let left = every || (op == 0 && changed);
+            assert_eq!(exec.core.pc, pc + if left { 8 } else { 12 }, "op {op} changed {changed}");
+            assert_eq!(exec.core.gpr[2], if left { 0 } else { 7 });
+        }
+    }
+
+    /// TLB writes and the probe go on to the next word in kseg0 and kseg1.
+    /// At a mapped address a write may have moved the code: the region ends
+    /// behind it and the page is looked up again.
+    #[test]
+    fn a_tlb_write_ends_the_region_only_at_a_mapped_address() {
+        use crate::mips_isa::*;
+        let _table = crate::jitv2::opcode_support::table_stable();
+        for pc in [0xFFFF_FFFF_8000_1000u64, 0xFFFF_FFFF_A000_1000, 0xFFFF_FFFF_C000_1000, 0x0000_1000, 0xA800_0000_0000_1000] {
+            for funct in [FUNCT_TLBP, FUNCT_TLBWR, FUNCT_TLBWI] {
+                let mut page = [0u32; ENTRIES_PER_PAGE];
+                page[0] = make_i(OP_ADDIU, 0, 2, 5);
+                page[1] = make_r(OP_COP0, 0x10, 0, 0, 0, funct);
+                page[2] = make_i(OP_ADDIU, 2, 2, 7);
+                page[3] = JIT_REGION_BOUNDARY_SENTINEL;
+                let mut analyzer = Analyzer::new();
+                let (walked, _) = analyzer.walk_bounded(&page, 0, pc as u32, 64);
+                let mut instrs = *walked;
+                let mut codegen = Codegen::new();
+                let f: JitFn = codegen.compile_region(&mut instrs, 0, true, false).expect("compiles");
+                let (exec, mem) = seeded_executor([0u64; 32], pc);
+                let mut exec = Box::new(exec);
+                exec.core.cp0_status = 0;
+                mem.set_word((pc & 0x1FFF_FFFF) + 4, page[1]);
+                mem.set_word(pc + 4, page[1]);
+                exec.install_jit_hooks();
+                // Stands for the instruction: only where it goes on matters.
+                unsafe extern "C" fn step(c: *mut core::ffi::c_void) -> u32 {
+                    let c = unsafe { &mut *crate::mips_exec::core_from_arg(c) };
+                    c.pc += 4;
+                    crate::mips_exec::EXEC_COMPLETE
+                }
+                exec.core.interp_fallback_fn = step;
+                unsafe { f(&mut exec.core as *mut MipsCore) };
+                std::mem::forget(codegen);
+                let on = funct == FUNCT_TLBP || (pc as u32 >> 30 == 2 && pc >> 32 == 0xFFFF_FFFF);
+                assert_eq!((exec.core.pc, exec.core.gpr[2]), if on { (pc + 12, 12) } else { (pc + 8, 5) }, "{pc:#x} funct {funct:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cache_operation_in_user_mode_or_a_delay_slot_is_the_interpreters() {
+        let _table = crate::jitv2::opcode_support::table_stable();
+        let (fast, _, calls) = run_cache_loop(1, 3, 0x10, None);
+        let (slow, _, _) = run_cache_loop(1, 0, 0x10, None);
+        assert_eq!(fast, slow, "Coprocessor Unusable");
+        assert_eq!(calls, 1);
+        let target = 0xFFFF_FFFF_8000_3000;
+        let (fast, _, calls) = run_cache_loop(1, 3, 0, Some(target));
+        let (slow, _, _) = run_cache_loop(1, 0, 0, Some(target));
+        assert_eq!(fast, slow);
+        assert_eq!((fast.pc, calls), (target, 1), "the pending jump is taken");
+    }
+
     // ---- Branches and jumps: batch B (unconditional J/JAL) ------
 
     fn make_j(op: u32, target26: u32) -> u32 {
@@ -9327,23 +9512,22 @@ mod tests {
     fn region_entered_at_a_flushing_word_counts_it() {
         use crate::mips_isa::*;
         // Interpreter fallback is a process global that other tests turn on.
-        // With it on, the tlbwr joins the region and runs on this test's
-        // TLB-less executor instead of ending the region.
+        // With it on, the tlbr joins the region instead of ending it.
         let _serialize = crate::jitv2::analyzer::FALLBACK_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let dmfc0 = |rt: u32, rd: u32| make_r(OP_COP0, RS_DMFC0, rt, rd, 0, 0);
         let dmtc0 = |rt: u32, rd: u32| make_r(OP_COP0, RS_DMTC0, rt, rd, 0, 0);
-        let tlbwr = make_r(OP_COP0, 0x10, 0, 0, 0, FUNCT_TLBWR);
+        let tlbr = make_r(OP_COP0, 0x10, 0, 0, 0, FUNCT_TLBR);
         let jr_ra = make_r(OP_SPECIAL, 31, 0, 0, 0, FUNCT_JR);
-        // Where each run stops: the refill handler's tlbwr, which ends the
+        // Where each run stops: a tlbr in the handler's place, which ends the
         // region, or the target of the loop's jr ra.
-        let tlbwr_pc = 0xFFFF_FFFF_8000_101Cu64;
+        let tlbr_pc = 0xFFFF_FFFF_8000_101Cu64;
         let ra = 0xFFFF_FFFF_8000_3000u64;
         // (name, code, a0, stop, instructions retired before it)
         let cases: [(&str, Vec<u32>, u64, u64, u64); 2] = [
             // The shape of a TLB refill handler: BadVAddr into an EntryLo,
-            // stopping at the tlbwr.
+            // stopping at the tlbr.
             ("refill handler", vec![
                 dmfc0(26, 8),
                 make_r(OP_SPECIAL, 0, 26, 26, 13, FUNCT_DSRL),
@@ -9352,8 +9536,8 @@ mod tests {
                 dmtc0(26, 2),
                 0,
                 0,
-                tlbwr,
-            ], 0, tlbwr_pc, 7),
+                tlbr,
+            ], 0, tlbr_pc, 7),
             // The entry word falls through into a loop head.
             ("entry before loop head", vec![
                 make_i(OP_ADDIU, 5, 5, 1),

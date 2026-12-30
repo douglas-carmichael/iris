@@ -18,6 +18,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
 - With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
 - With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
+- O2: copying pictures between a window and a program (`glReadPixels`, `glDrawPixels`, X pixmaps) keeps the graphics engine busy for a small part of the time it did.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
