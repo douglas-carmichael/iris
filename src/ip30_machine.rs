@@ -85,6 +85,9 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     crate::topology::pci_bus_slots(s, &format!("xio{}/pci0", crate::ip30::WIDGET_BRIDGE), "Octane system board", SYSTEM_SLOTS);
     crate::topology::open_slot(s, &format!("xio{}/pci0/2/ethernet", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Net], &["ethernet"]);
     crate::topology::open_slot(s, &format!("xio{}/pci0/3/audio", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Audio], &["audio"]);
+    for port in ["aes", "adat"] {
+        crate::topology::open_slot(s, &format!("xio{}/pci0/3/{port}", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Audio], &[port]);
+    }
     for (w, aliases) in XIO_SLOTS {
         crate::topology::open_slot(s, &format!("xio{w}"), &[DeviceFamily::Xio, DeviceFamily::Gfx], aliases);
     }
@@ -491,6 +494,8 @@ impl OctaneMachine {
         let rad = Arc::new(Rad1::new(&timer_manager));
         if !cfg.no_audio {
             rad.enable_output(cfg.audio());
+            let [adat, aes] = cfg.digital_inputs();
+            rad.connect_digital(adat, aes);
         }
         pci.attach(slot(3), rad.clone());
         // The status bar's activity bits and the CPU's Compare matches,

@@ -1932,6 +1932,13 @@ pub struct AudioConfig {
     /// default input, or a host device by name. Unset or `off`: silence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// Where a digital card's output plays: `default`, a host device by
+    /// name, or `off`. Unset: the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// The first of that device's channels to play to, counted from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_first: Option<usize>,
     /// Play into this WAV file instead of a sound card: 48 kHz 16-bit,
     /// written as the host stream would play it, in real time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1975,6 +1982,15 @@ pub struct AudioDevice {
     /// What the analog input records: `default`, a host device by name, or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    /// The first of the input device's channels to take, counted from 1: a digital input's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_first: Option<usize>,
+    /// Where a digital output plays: `default`, a host device by name, or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// The first of the output device's channels to play to, counted from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_first: Option<usize>,
 }
 
 fn default_audio_backend() -> String { "default".into() }
@@ -1986,7 +2002,7 @@ impl Default for AudioDevice {
 impl From<AudioConfig> for AudioDevice {
     fn from(a: AudioConfig) -> Self {
         let backend = a.file.map_or_else(|| a.host.to_possible_value().map_or_else(default_audio_backend, |v| v.get_name().into()), |f| format!("file:{}", f.display()));
-        AudioDevice { backend, prebuf_ms: a.prebuf_ms, latency_ms: a.latency_ms, channels: a.channels, input: a.input }
+        AudioDevice { backend, prebuf_ms: a.prebuf_ms, latency_ms: a.latency_ms, channels: a.channels, input: a.input, input_first: None, output: a.output, output_first: a.output_first }
     }
 }
 
@@ -2000,7 +2016,25 @@ impl AudioDevice {
         if let Some(input) = &self.input {
             crate::audio_input::check(input)?;
         }
-        Ok(AudioConfig { host, file, prebuf_ms: self.prebuf_ms, latency_ms: self.latency_ms, channels: self.channels, input: self.input.clone(), ..Default::default() })
+        if self.input_first == Some(0) {
+            return Err("input_first: channels are counted from 1".into());
+        }
+        if let Some(output) = &self.output {
+            crate::audio_output::check(output)?;
+        }
+        if self.output_first == Some(0) {
+            return Err("output_first: channels are counted from 1".into());
+        }
+        Ok(AudioConfig { host, file, prebuf_ms: self.prebuf_ms, latency_ms: self.latency_ms, channels: self.channels, input: self.input.clone(), output: self.output.clone(), output_first: self.output_first, ..Default::default() })
+    }
+}
+
+/// What the entry at a digital sound input asks for: the source and the first
+/// of its channels, from 0. No entry is no cable.
+pub fn digital_source(entry: Option<&DeviceModel>) -> (String, usize) {
+    match entry {
+        Some(DeviceModel::Audio(a)) => (a.input.clone().unwrap_or_else(|| crate::audio_input::OFF.into()), a.input_first.unwrap_or(1).saturating_sub(1)),
+        _ => (crate::audio_input::OFF.into(), 0),
     }
 }
 
@@ -2021,7 +2055,7 @@ fn is_default_audio_channels(n: &usize) -> bool { *n == 2 }
 
 impl Default for AudioConfig {
     fn default() -> Self {
-        Self { host: AudioHost::Default, prebuf_ms: default_audio_prebuf_ms(), latency_ms: None, channels: default_audio_channels(), input: None, file: None, legacy_cpal_buffer_frames: None }
+        Self { host: AudioHost::Default, prebuf_ms: default_audio_prebuf_ms(), latency_ms: None, channels: default_audio_channels(), input: None, output: None, output_first: None, file: None, legacy_cpal_buffer_frames: None }
     }
 }
 
@@ -3828,7 +3862,7 @@ impl MachineConfig {
     /// Whether the machine's sound chip records from the host (`audio_input`).
     pub fn records_audio(&self) -> bool {
         use MachineProfile as P;
-        !self.no_audio && matches!(self.machine.profile, P::O2Ip32 | P::OctaneIp30 | P::Onyx2Ip27)
+        !self.no_audio && (matches!(self.machine.profile, P::O2Ip32 | P::OctaneIp30 | P::Onyx2Ip27) || self.has_device("rad"))
     }
 
     /// The host output the entry at the machine's sound port asks for; none where the machine has no sound port.
@@ -3836,6 +3870,31 @@ impl MachineConfig {
         let p = DevicePlacement::lenient(self, &self.devices);
         let at = Self::audio_port_in(&p)?;
         Some(AudioConfig::at_port(p.port(&at).filter(|(_, d)| !d.default).map(|(_, d)| &d.device)))
+    }
+
+    /// The sources of the onboard RAD's digital inputs, `adat` then `aes`.
+    pub fn digital_inputs(&self) -> [(String, usize); 2] {
+        let p = DevicePlacement::lenient(self, &self.devices);
+        ["adat", "aes"].map(|at| digital_source(p.port(at).filter(|(_, d)| !d.default).map(|(_, d)| &d.device)))
+    }
+
+    /// Keep what a digital port (`aes`, `adat`) records, or with `out` plays
+    /// to, from the device's channel `first`, counted from 0.
+    pub fn set_digital(&mut self, port: &str, out: bool, source: &str, first: usize) {
+        let p = DevicePlacement::lenient(self, &self.devices);
+        let end = format!("/{port}");
+        let Some(at) = p.slots.iter().map(|s| s.path.to_string()).find(|at| at.ends_with(&end)) else { return };
+        let mut entry = match p.port(&at).filter(|(_, d)| !d.default).map(|(_, d)| &d.device) {
+            Some(DeviceModel::Audio(a)) => a.clone(),
+            _ => AudioDevice::default(),
+        };
+        let first = (first > 0).then_some(first + 1);
+        if out {
+            (entry.output, entry.output_first) = ((source != crate::audio_input::DEFAULT).then(|| source.into()), first);
+        } else {
+            (entry.input, entry.input_first) = (Some(source.into()), first);
+        }
+        self.set_port_device(&at, Some(DeviceModel::Audio(entry)));
     }
 
     /// [`Self::audio_output`], the default where there is no sound port.

@@ -1044,6 +1044,7 @@ impl Device for SystemController {
             ("machine-stop".to_string(),  "Stop CPU and all peripherals (idempotent; prints the state transition)".to_string()),
             ("machine-status".to_string(), "machine-status [json] — Guest state (idle/starting/running/halted) and monitor readiness".to_string()),
             ("video-source".to_string(),  "video-source [next | N | BACKEND] — List what the video input can show, or turn it to one while the guest runs".to_string()),
+            ("audio-output".to_string(),  "audio-output [off | default | DEVICE [@N]] — List where a digital sound card can play, or move it there while the guest runs; @N is the device's first channel".to_string()),
             ("audio-source".to_string(),  "audio-source [next | N | off | default | DEVICE] — List what the sound input can record, or turn it to one while the guest runs".to_string()),
             ("reset".to_string(),         "Reset all hardware to power-on state".to_string()),
             ("save".to_string(),          "save <name> — Save snapshot to saves/<name>/".to_string()),
@@ -1056,6 +1057,7 @@ impl Device for SystemController {
     fn execute_command(&self, cmd: &str, args: &[&str], mut writer: Box<dyn Write + Send>) -> Result<(), String> {
         match cmd {
             "video-source" => crate::video_switch::command(args, &mut *writer),
+            "audio-output" => crate::audio_output::command(args, &mut *writer),
             "audio-source" => crate::audio_input::command(args, &mut *writer),
             "machine-stop" => {
                 let ack = self.with_machine(|m| Ok(m.stop_guest()))?;

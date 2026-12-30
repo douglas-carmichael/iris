@@ -28,6 +28,8 @@ const TAGS: &[(&str, bool)] = &[
     ("audio", false), // the audio output of the part above it
     ("keyboard", false),
     ("av", false), // the O2's audio/video option slot
+    ("adat", false), // the RAD card's digital ports
+    ("aes", false),
 ];
 
 const BARE: u8 = 3;

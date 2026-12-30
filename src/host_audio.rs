@@ -43,6 +43,10 @@ pub fn open_output(audio: &AudioConfig, who: &str, channels: usize, rate: u32, c
 /// `rates`, in that order, each with a rate of its own to change, all
 /// playing mixed into one host stream.
 pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u32], capture: &'static iris_env::Text) -> Option<Vec<Output>> {
+    let named = audio.output.as_deref().filter(|o| *o != crate::audio_input::DEFAULT);
+    if named == Some(crate::audio_input::OFF) {
+        return None;
+    }
     let choice = match (&audio.file, audio.host) {
         (Some(path), _) => BackendChoice::File(path.clone()),
         (None, AudioHost::Default) => BackendChoice::Default,
@@ -64,6 +68,8 @@ pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u3
         // A file has no clock of its own to follow.
         max_adjust: if audio.file.is_some() { 0.0 } else { OutputConfig::default().max_adjust },
         tee: capture.get().map(Into::into),
+        device: named.map(Into::into),
+        first: audio.output_first.unwrap_or(1).saturating_sub(1),
         ..Default::default()
     }).collect();
     let opened = Audio::named(choice, "IRIS").and_then(|a| Ok((a.backend(), a.open_outputs(&configs)?)));

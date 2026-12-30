@@ -1286,6 +1286,42 @@ mod drop_tests {
         drop(machine);
     }
 
+    /// The digital audio card in the option slot, its ADAT input on eight
+    /// channels of a wide device.
+    #[test]
+    fn choices_of_the_rad_cards_devices_are_kept_in_its_entry() {
+        let text = "[machine]\nprofile = \"o2_ip32\"\n[[devices]]\ntype = \"rad\"\n";
+        let mut cfg: MachineConfig = toml::from_str(text).unwrap();
+        cfg.set_digital("aes", false, "Desk", 0);
+        cfg.set_digital("aes", true, "Desk", 16);
+        cfg.set_digital("adat", false, "Desk", 8);
+        let again: MachineConfig = toml::from_str(&cfg.to_toml(crate::config::Dump::Full).unwrap()).unwrap();
+        again.validate().unwrap();
+        let audio: Vec<_> = again.devices.iter().filter_map(|d| match &d.device { crate::devices::DeviceModel::Audio(a) => Some(a.clone()), _ => None }).collect();
+        assert_eq!(audio.len(), 2, "one entry a port");
+        let aes = audio.iter().find(|a| a.output.is_some()).unwrap();
+        assert_eq!((aes.input.as_deref(), aes.input_first, aes.output.as_deref(), aes.output_first), (Some("Desk"), None, Some("Desk"), Some(17)));
+        assert!(audio.iter().any(|a| a.input_first == Some(9)));
+        cfg.set_digital("aes", true, "default", 0);
+        assert!(cfg.devices.iter().all(|d| !matches!(&d.device, crate::devices::DeviceModel::Audio(a) if a.output.is_some())));
+    }
+
+    #[test]
+    fn a_rad_card_takes_the_option_slot_and_its_inputs_their_sources() {
+        let dir = scratch("o2-rad");
+        let mut cfg = config(&dir, MachineProfile::O2Ip32, None);
+        for d in ["type = \"rad\"", "type = \"audio\"\nat = \"pci_slot/adat\"\ninput = \"BlackHole 16ch\"\ninput_first = 9"] {
+            cfg.devices.push(crate::devices::ConfiguredDevice::from_table(toml::from_str(d).unwrap()).unwrap());
+        }
+        let machine = big_stack(move || O2Machine::new(&cfg).expect("O2"));
+        let at = crate::pci::DevFn { device: crate::dev::mace_pci::IP32_OPTION_SLOT, function: 0 };
+        let bus = machine.bus.mace.pci.bus();
+        assert_eq!(bus.config_read(at, 0, 4), Some(0x0005_10a9));
+        assert_eq!(bus.config_read(at, 8, 4).map(|v| v & 0xff), Some(0xd0));
+        assert_eq!(machine.bus.cards.get().unwrap().rad.len(), 1);
+        drop(machine);
+    }
+
     /// A card whose BAR the guest has placed is mapped on the bus, and the
     /// card holds memory for its DMA, which owns the bus: the drop must
     /// still free it.

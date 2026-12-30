@@ -584,6 +584,7 @@ impl DevicePlacement {
         for (d, at) in self.placed() {
             let own: &[&str] = match &d.device {
                 DeviceModel::Nvme(_) => &["nvme"],
+                DeviceModel::RadCard => &["rad"],
                 DeviceModel::Ice1724 => &["ice1724"],
                 DeviceModel::Qla2200 => &["scsi"],
                 DeviceModel::Ultra64 => &["ultra"],

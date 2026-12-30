@@ -16,12 +16,16 @@ hashes are given where a change is easiest to understand by reading the commit.
 ### Machines
 
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
+- With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
+- With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
 - macOS: virtual cameras that give only BGRA pictures (mimoLive's) work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - Programs written for IRIS can take the video input's picture in whole frames of up to 2048x2048 (host call 3001), beyond what the video boards give, and publish their own through Syphon.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
+- A `rad` card adds stereo AES3 and 8-channel ADAT sound to the O2, Octane, Onyx2, Fuel, Tezro and Origin 3000; on macOS the toolbar's Audio menu chooses the device and channels of each input and of the AES output, and keeps the choice. Not yet tried in IRIX.
+- O2: IRIX's clock no longer stands still for up to 20 ms at a time while an OpenGL program waits for the graphics; sound could drop out.
 - `tools/irix/o2fx`: live video effects for the O2, with a Motif panel, OSC control and Syphon output.
 - O2, Octane and Indy: the video input's source can be changed while the machine runs, from the Mac app's toolbar, the monitor (`video-source`) or `o2fx`.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
@@ -990,6 +994,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - `ice1724` (alias `envy`) shows the Tezro audio controller's own state: the
   interrupt line, status and mask registers, each engine's buffer and
   position, a register dump and the guest's last accesses (see `debug.md`).
+- **A busy O2 no longer fills the console with "RAD thread held off".** The RAD
+  card waits for a driver that is late.
 - Onyx2: MediaIO sound no longer drops every other second, panics the kernel
   on the first sound, or makes the driver report "RAD UST not incrementing".
 - The monitor's `audio status` lists every sound card (HAL2, MACE audio,
