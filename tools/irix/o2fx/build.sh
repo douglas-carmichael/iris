@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build o2fx on IRIX 6.5 with MIPSpro cc. Usage: sh build.sh
 missing=0
-for h in dmedia/audio.h dmedia/vl.h dmedia/dm_buffer.h GL/glx.h X11/Intrinsic.h Xm/Xm.h; do
-    if [ ! -f /usr/include/$h ]; then
+for h in dmedia/audio.h dmedia/vl.h dmedia/dm_buffer.h dmedia/midi.h GL/glx.h X11/Intrinsic.h Xm/Xm.h Sgm/ThumbWheel.h; do
+    if [ ! -f /usr/include/$h -a ! -f /usr/Motif-1.2/include/$h ]; then
         echo "missing /usr/include/$h"
         missing=1
     fi
@@ -11,5 +11,6 @@ if [ $missing -ne 0 ]; then
     echo "Install dmedia_dev, gl_dev, x_dev and motif_dev from the IRIX development CDs."
     exit 1
 fi
-cc -n32 -mips3 -O2 -o o2fx o2fx.c iriscall.s -lvl -ldmedia -laudio -lGLU -lGL -lXm -lXt -lX11 -lm || exit 1
+# Motif 1.2 by name: SGI's own widgets (Sgm) come with it.
+cc -n32 -mips3 -O2 -I/usr/Motif-1.2/include -L/usr/Motif-1.2/lib32 -o o2fx o2fx.c iriscall.s -lvl -ldmedia -laudio -lmd -lGLU -lGL -lSgm -lXm -lXt -lX11 -lm || exit 1
 echo "Built. Run it with: ./o2fx"
