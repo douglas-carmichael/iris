@@ -15,6 +15,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Machines
 
+- macOS: `midi_raw` on a serial port connects the guest to CoreMIDI, as ports named IRIS or to a MIDI device or bus.
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
